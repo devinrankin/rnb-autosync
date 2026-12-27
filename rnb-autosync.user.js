@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Run & Bun auto-sync
 // @namespace    rnb-autosync
-// @version      1.0
+// @version      1.1
 // @description  Keeps the Run & Bun damage calculator in step with the game in mGBA
 // @match        https://rnbcalc.sylmar.dev/*
 // @grant        GM_xmlhttpRequest
@@ -19,6 +19,7 @@
 	const PORT = 8765; // must match PORT in rnb-autosync.lua
 	const POLL_MS = 1500;
 	const FILL_TEAM_ROW = true; // put current party in the calculator's Team row
+	const MEGAS = "all"; // "all": every Pokemon that can mega evolve, "held": only if holding its stone, "off"
 	const SET_NAME = "Custom Set"; // same name the calculator's own Import uses
 	const STORE = "rbAutoSync";
 
@@ -85,6 +86,53 @@
 		return new Map(mons.map((mon) => [idOf(mon), mon]));
 	}
 
+	const dex = () => page.calc.SPECIES[9];
+	const line = (text, label) => (text.match(new RegExp(`^${label}: (.*)$`, "m")) || [])[1];
+
+	// Mid-battle the game stores a mega evolved Pokemon as its mega form. Undo that,
+	// so the normal form doesn't vanish from the calculator until the battle ends.
+	function undoMega(mon) {
+		if (!/-Mega(-[XY])?$/.test(mon.species)) return mon;
+		const base = mon.species.replace(/-Mega(-[XY])?$/, "");
+		const before = Object.values(owned).find((o) => o.species === base && o.ivs === mon.ivs);
+		const ability = before ? line(before.text, "Ability") : dex()[base] && dex()[base].abilities[0];
+		const text = mon.text.replace(mon.species, base)
+			.replace(/^Ability: .*$/m, () => `Ability: ${ability}`);
+		return { ...mon, species: base, text };
+	}
+
+	function megasOf(mon) {
+		const held = (mon.text.split("\n")[0].split(" @ ")[1] || "").trim();
+		const stones = page.calc.MEGA_STONES || {};
+		const forms = Object.keys(stones).filter((stone) => stones[stone] === mon.species)
+			.map((stone) => ({ stone, species: `${mon.species}-Mega${/ [XY]$/.test(stone) ? "-" + stone.slice(-1) : ""}` }));
+		// Rayquaza needs a move rather than a stone, so it keeps its own item.
+		if (mon.species === "Rayquaza" && /^- Dragon Ascent$/m.test(mon.text)) {
+			forms.push({ stone: held, species: "Rayquaza-Mega" });
+		}
+		return forms
+			.filter((f) => dex()[f.species] && (MEGAS === "all" || (MEGAS === "held" && f.stone === held)))
+			.map((f) => ({
+				species: f.species,
+				set: mon.set,
+				ivs: mon.ivs,
+				party: mon.party,
+				base: `${mon.species} (${mon.set})`,
+				text: [f.stone ? `${f.species} @ ${f.stone}` : f.species, ...mon.text.split("\n").slice(1)].join("\n")
+					.replace(/^Ability: .*$/m, () => `Ability: ${dex()[f.species].abilities[0]}`),
+			}));
+	}
+
+	// Each mega goes right after its normal form and shares its set name.
+	function addMegas(named) {
+		const all = new Map();
+		for (const [id, mon] of named) {
+			all.set(id, mon);
+			for (const mega of megasOf(mon)) all.set(`${mega.species} (${mega.set})`, mega);
+		}
+		return all;
+	}
+
 	const readSets = () => JSON.parse(localStorage.getItem("customsets") || "{}");
 
 	function removeSets(list) {
@@ -107,9 +155,22 @@
 		localStorage.setItem("customsets", JSON.stringify(sets));
 	}
 
+	const placed = new Set(); // megas already put next to their normal form on this page
+
 	function arrangeTeam(next) {
 		const team = zone("team-poke-list");
 		const box = zone("box-poke-list");
+		// Backwards, so Charizard's X lands before its Y.
+		for (const [id, mon] of [...next].reverse()) {
+			if (!mon.base) continue;
+			const icon = zone(mon.species + mon.set);
+			const normal = zone(next.get(mon.base).species + mon.set);
+			if (icon && normal && !placed.has(id)) {
+				normal.after(icon);
+				placed.add(id);
+			}
+			if (!icon) placed.delete(id);
+		}
 		if (!FILL_TEAM_ROW || !team || !box) return;
 		for (const mon of next.values()) {
 			const icon = zone(mon.species + mon.set);
@@ -120,10 +181,11 @@
 	}
 
 	function apply(mons, force) {
-		const next = nameSets(mons);
+		const next = addMegas(nameSets(mons.map(undoMega)));
 		const sets = readSets();
 		const unknown = [];
 		const changed = new Set();
+		const trashed = new Set();
 
 		removeSets(Object.keys(owned).filter((id) => !next.has(id)).map((id) => owned[id]));
 
@@ -135,8 +197,15 @@
 			for (const [id, mon] of next) {
 				const before = owned[id];
 				const present = Boolean(sets[mon.species] && sets[mon.species][mon.set]);
-				// You trashed this one in the calculator, so leave it out.
-				if (!force && before && !before.unknown && !present) continue;
+				// You trashed this one in the calculator, so leave it out, along with its mega.
+				if (!force && before && !before.unknown && !present) {
+					trashed.add(id);
+					continue;
+				}
+				if (mon.base && trashed.has(mon.base)) {
+					if (present) removeSets([mon]);
+					continue;
+				}
 				if (!force && before && before.text === mon.text && present) continue;
 				failed = false;
 				// The importer reads up to 9 lines ahead, so pad to keep it inside this Pokemon.
@@ -163,7 +232,10 @@
 		}
 
 		const problem = unknown.length ? `, not in calc: ${unknown.join(", ")}` : "";
-		show(`mGBA sync: ${mons.length - unknown.length} Pokémon${problem}`, unknown.length ? "#96600a" : "#1b7a3d");
+		const megas = [...next.values()].filter((mon) => mon.base && !mon.unknown).length;
+		const normal = [...next.values()].filter((mon) => !mon.base && !mon.unknown).length;
+		const plus = megas ? ` + ${megas} mega${megas > 1 ? "s" : ""}` : "";
+		show(`mGBA sync: ${normal} Pokémon${plus}${problem}`, unknown.length ? "#96600a" : "#1b7a3d");
 		badge.dataset.ok = badge.textContent;
 		badge.dataset.color = badge.style.background;
 	}
