@@ -9,12 +9,11 @@
 --
 -- License: MIT (see LICENSE). The name tables in the Data section come from the Run & Bun calculator (SylmarDev/syl-rnb-calc).
 
-local PORT = 38765 -- if you change this, change PORT in the userscript too
-local SCAN_FRAMES = 60 -- how often to look for changes (60 frames = 1 second)
+local PORT = 38765 -- if this is changed, change PORT in the userscript too
+local SCAN_FRAMES = 30 -- how often to look for changes (60 frames = 1 second)
 
 local CLIENT_TIMEOUT = 180 -- frames before a stalled connection is dropped
 local RETRY_FRAMES = 300 -- frames between attempts to open the port
-
 
 -- Data ------------------------------------------------------------------------
 
@@ -742,6 +741,16 @@ local function expFor(curve, n)
 	return c -- medium fast
 end
 
+local function statusName(status)
+	if status & 7 ~= 0 then return "Asleep" end -- turns of sleep left
+	if status & 0x80 ~= 0 then return "Badly Poisoned" end
+	if status & 0x08 ~= 0 then return "Poisoned" end
+	if status & 0x10 ~= 0 then return "Burned" end
+	if status & 0x20 ~= 0 then return "Frozen" end
+	if status & 0x40 ~= 0 then return "Paralyzed" end
+	return "Healthy"
+end
+
 -- Returns one Pokemon as Showdown text, or nil for an empty slot or an egg.
 local function readMon(address, inParty)
 	local flags = emu:read8(address + 19)
@@ -807,6 +816,10 @@ local function readMon(address, inParty)
 			move = move .. " " .. HP_TYPES[bits * 15 // 63 + 1]
 		end
 		if move then lines[#lines + 1] = "- " .. move end
+	end
+	if inParty then -- current HP and status, which the userscript shows live
+		lines[#lines + 1] = string.format("Condition: %d/%d %s",
+			emu:read16(address + 86), emu:read16(address + 88), statusName(emu:read32(address + 80)))
 	end
 	return table.concat(lines, "\n") .. "\n\n"
 end

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Run & Bun auto-sync
 // @namespace    rnb-autosync
-// @version      1.3
+// @version      1.4
 // @description  Keeps the Run & Bun damage calculator in step with the game in mGBA
 // @match        https://rnbcalc.sylmar.dev/*
 // @grant        GM_xmlhttpRequest
@@ -17,7 +17,7 @@
 	"use strict";
 
 	const PORT = 38765; // must match PORT in rnb-autosync.lua
-	const POLL_MS = 1500;
+	const POLL_MS = 750;
 	const FILL_TEAM_ROW = true; // put current party in the calculator's Team row
 	const MEGAS = "all"; // "all": every Pokemon that can mega evolve, "held": only if holding its stone, "off"
 	const SET_NAME = "Custom Set"; // same name the calculator's own Import uses
@@ -33,6 +33,7 @@
 	} catch (e) { /* start fresh */ }
 
 	let rev = "";
+	let condition = new Map(); // current HP and status of each party Pokemon
 	let busy = false;
 
 	const badge = document.createElement("button");
@@ -53,12 +54,16 @@
 		const head = body.slice(0, newline).split(" ");
 		if (head[0] !== "RBSYNC") return null;
 		const mons = body.slice(newline + 1).split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean)
-			.map((text, i) => {
+			.map((block, i) => {
+				// Kept apart from the set, so losing HP doesn't re-import anything.
+				const now = block.match(/^Condition: (\d+)\/(\d+) (.+)$/m);
+				const text = block.replace(/\n?^Condition: .*$/m, "");
+				const live = now && { hp: Number(now[1]), max: Number(now[2]), status: now[3] };
 				let species = text.split("\n")[0].split(" @ ")[0].trim();
 				// The calculator renames a few forms on import (its spelling, not ours).
 				if (page.checkExeptions) species = page.checkExeptions(species);
 				const ivs = (text.match(/^IVs:.*$/m) || [""])[0];
-				return { species, text, ivs, party: i < Number(head[2]) };
+				return { species, text, ivs, live, party: i < Number(head[2]) };
 			});
 		return { rev: head[1], mons };
 	}
@@ -117,6 +122,7 @@
 				set: mon.set,
 				ivs: mon.ivs,
 				party: mon.party,
+				live: mon.live,
 				base: `${mon.species} (${mon.set})`,
 				text: [f.stone ? `${f.species} @ ${f.stone}` : f.species, ...mon.text.split("\n").slice(1)].join("\n")
 					.replace(/^Ability: .*$/m, () => `Ability: ${dex()[f.species].abilities[0]}`),
@@ -195,6 +201,28 @@
 		}
 	}
 
+	// Puts the selected Pokemon's HP and status on screen. Only what changed in the
+	// game is touched, so you can still try other values yourself.
+	function showCondition(before) {
+		const player = page.jQuery && page.jQuery(".player").first();
+		if (!player || !player.length) return;
+		const panel = player.closest(".poke-info");
+		const max = Number(panel.find(".max-hp").text());
+		const now = condition.get(player.val());
+		if (!now) {
+			// The calculator carries damage over to the next Pokemon you pick, so
+			// one without live data (boxed) starts at full HP again.
+			if (!before) panel.find(".current-hp").val(max).keyup();
+			return;
+		}
+		if (!before || before.hp !== now.hp || before.max !== now.max) {
+			panel.find(".current-hp").val(now.hp >= now.max ? max : Math.min(now.hp, max)).keyup();
+		}
+		if (before ? before.status !== now.status : now.status !== "Healthy") {
+			panel.find(".status").val(now.status).change();
+		}
+	}
+
 	function apply(mons, force) {
 		const next = addMegas(nameSets(mons.map(undoMega)));
 		const sets = readSets();
@@ -240,10 +268,14 @@
 		owned = Object.fromEntries(next);
 		localStorage.setItem(STORE, JSON.stringify(owned));
 
+		const previous = condition;
+		condition = new Map([...next].filter(([, mon]) => mon.live).map(([id, mon]) => [id, mon.live]));
+
 		// Reload the Pokemon on screen, but only if it's one that just changed.
 		if (page.jQuery) {
 			const player = page.jQuery(".player").first();
 			if (player.length && changed.has(player.val())) page.jQuery(".player").change();
+			else if (player.length) showCondition(previous.get(player.val()));
 		}
 
 		const problem = unknown.length ? `, not in calc: ${unknown.join(", ")}` : "";
@@ -299,6 +331,8 @@
 		show("mGBA sync: this page has no importer", "#a02020");
 		return;
 	}
+	// Selecting a Pokemon resets it to full health, so fill in its condition after.
+	if (page.jQuery) page.jQuery(".player").on("change.rbsync", () => showCondition());
 	waiting();
 	badge.addEventListener("click", () => poll(true));
 	document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(false); });
