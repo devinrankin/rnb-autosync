@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Run & Bun auto-sync
 // @namespace    rnb-autosync
-// @version      1.2
+// @version      1.3
 // @description  Keeps the Run & Bun damage calculator in step with the game in mGBA
 // @match        https://rnbcalc.sylmar.dev/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
 	"use strict";
 
-	const PORT = 8765; // must match PORT in rnb-autosync.lua
+	const PORT = 38765; // must match PORT in rnb-autosync.lua
 	const POLL_MS = 1500;
 	const FILL_TEAM_ROW = true; // put current party in the calculator's Team row
 	const MEGAS = "all"; // "all": every Pokemon that can mega evolve, "held": only if holding its stone, "off"
@@ -270,6 +270,12 @@
 					return;
 				}
 				const data = res.status === 200 ? parse(res.responseText) : null;
+				// An answer that isn't ours means some other program has the port.
+				const ours = res.status === 503 || (res.status === 200 && res.responseText.startsWith("RBSYNC "));
+				if (!ours) {
+					show(`mGBA sync: another app is using port ${PORT}`, "#a02020");
+					return;
+				}
 				// No Pokemon means the title screen, not that you released everything.
 				if (!data || !data.mons.length) {
 					waiting();

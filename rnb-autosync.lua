@@ -1,7 +1,7 @@
 -- Run & Bun auto-sync, mGBA side (needs mGBA 0.10 or newer)
 --
 -- Reads party and PC about once a second and offers them to the browser
--- userscript on http://127.0.0.1:8765. It only reads the game, and only
+-- userscript on http://127.0.0.1:38765. It only reads the game, and only
 -- programs on this computer can connect to it.
 --
 -- This is the only script needed
@@ -9,11 +9,12 @@
 --
 -- License: MIT (see LICENSE). The name tables in the Data section come from the Run & Bun calculator (SylmarDev/syl-rnb-calc).
 
-local PORT = 8765 -- if you change this, change PORT in the userscript too
+local PORT = 38765 -- if you change this, change PORT in the userscript too
 local SCAN_FRAMES = 60 -- how often to look for changes (60 frames = 1 second)
 
 local CLIENT_TIMEOUT = 180 -- frames before a stalled connection is dropped
 local RETRY_FRAMES = 300 -- frames between attempts to open the port
+
 
 -- Data ------------------------------------------------------------------------
 
@@ -767,7 +768,7 @@ local function readMon(address, inParty)
 
 	local species, item = growth & 0xFFFF, growth >> 16
 	local name = SPECIES[species]
-	if not name then return nil end
+	if not name then return nil end -- empty slot
 
 	local level
 	if inParty then
@@ -868,6 +869,8 @@ local function scan()
 		current = text
 		currentParty = party
 		revision = revision + 1
+		local total = select(2, text:gsub("IVs:", ""))
+		console:log("[sync] Found " .. party .. " in party, " .. (total - party) .. " in PC.")
 	end
 	previous = key
 end
@@ -935,7 +938,7 @@ local function openServer()
 		ok, err = sock:listen(8)
 	end
 	if not ok then
-		problem("Can't open port " .. PORT .. " (" .. tostring(err) .. "). Is another mGBA running this script?")
+		problem("Can't open port " .. PORT .. " (" .. tostring(err) .. "). Another app or mGBA window may be using it.")
 		return
 	end
 	server = sock
