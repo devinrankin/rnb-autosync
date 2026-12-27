@@ -6,7 +6,6 @@ Automatically syncs box and party data in Run & Bun on mGBA with a Showdown dama
 
 - [mGBA](https://mgba.io) 0.10 or newer
 - The [Tampermonkey](https://www.tampermonkey.net) browser extension
-- A Run & Bun Lua export script (not included)
 
 ## Web setup
 
@@ -17,8 +16,8 @@ Automatically syncs box and party data in Run & Bun on mGBA with a Showdown dama
 ## mGBA setup
 
 1. Start the game in mGBA.
-2. Open **Tools > Scripting**, then use **File > Load script** to load an export script, followed by `rnb-autosync.lua`.
-3. Open the [calculator](https://rnbcalc.sylmar.dev). The badge in the bottom-right corner shows the sync status.
+2. Open **Tools > Scripting**, then use **File > Load script** to load `rnb-autosync.lua`.
+3. Open a calculator, by default [this one](https://rnbcalc.sylmar.dev) is used (see [here](https://github.com/devinrankin/rnb-autosync/blob/main/README.md#using-a-different-calculator) for how to change calculator). The badge in the bottom-right corner shows the sync status.
 
 ## Features
 
