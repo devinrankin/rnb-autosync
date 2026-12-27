@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Run & Bun auto-sync
 // @namespace    rnb-autosync
-// @version      1.1
+// @version      1.2
 // @description  Keeps the Run & Bun damage calculator in step with the game in mGBA
 // @match        https://rnbcalc.sylmar.dev/*
 // @grant        GM_xmlhttpRequest
@@ -155,28 +155,43 @@
 		localStorage.setItem("customsets", JSON.stringify(sets));
 	}
 
-	const placed = new Set(); // megas already put next to their normal form on this page
+	// The calculator has no place for megas, so add one between Box and Box 2.
+	function megaArea() {
+		const box = zone("box-poke-list");
+		if (!box || zone("mega-poke-list")) return zone("mega-poke-list");
+		const section = document.createElement("div");
+		section.innerHTML = '<legend align="center">Megas</legend><div id="mega-poke-list" class="box-poke dropzone"></div>';
+		box.parentNode.after(section);
+		const area = zone("mega-poke-list");
+		// Same drag and drop handlers as the calculator's own boxes.
+		for (const event of ["ondragenter", "ondragleave", "ondrop", "ondragover"]) area[event] = box[event];
+		// The calculator's search only looks through its own boxes.
+		const search = zone("search");
+		const filter = () => {
+			const query = search.value.trim().toLowerCase();
+			for (const icon of area.querySelectorAll("img")) {
+				const name = icon.dataset.id.split("(")[0].toLowerCase();
+				icon.style.display = name.includes(query) ? "" : "none";
+			}
+		};
+		if (search) for (const event of ["input", "keyup", "change"]) search.addEventListener(event, filter);
+		return area;
+	}
 
-	function arrangeTeam(next) {
+	const placed = new WeakSet(); // mega icons already sorted, so you can drag them elsewhere
+
+	function arrange(next) {
 		const team = zone("team-poke-list");
 		const box = zone("box-poke-list");
-		// Backwards, so Charizard's X lands before its Y.
-		for (const [id, mon] of [...next].reverse()) {
-			if (!mon.base) continue;
-			const icon = zone(mon.species + mon.set);
-			const normal = zone(next.get(mon.base).species + mon.set);
-			if (icon && normal && !placed.has(id)) {
-				normal.after(icon);
-				placed.add(id);
-			}
-			if (!icon) placed.delete(id);
-		}
-		if (!FILL_TEAM_ROW || !team || !box) return;
+		if (!team || !box) return;
 		for (const mon of next.values()) {
 			const icon = zone(mon.species + mon.set);
 			if (!icon) continue;
-			if (mon.party) team.appendChild(icon);
-			else if (icon.parentNode === team) box.appendChild(icon);
+			const leftTeam = FILL_TEAM_ROW && !mon.party && icon.parentNode === team;
+			if (FILL_TEAM_ROW && mon.party) team.appendChild(icon);
+			else if (mon.base && (leftTeam || !placed.has(icon))) megaArea().appendChild(icon);
+			else if (leftTeam) box.appendChild(icon);
+			if (mon.base) placed.add(icon);
 		}
 	}
 
@@ -221,7 +236,7 @@
 			page.alert = realAlert;
 		}
 
-		arrangeTeam(next);
+		arrange(next);
 		owned = Object.fromEntries(next);
 		localStorage.setItem(STORE, JSON.stringify(owned));
 
