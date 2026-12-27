@@ -1,0 +1,214 @@
+// ==UserScript==
+// @name         Run & Bun auto-sync
+// @namespace    rnb-autosync
+// @version      1.0
+// @description  Keeps the Run & Bun damage calculator in step with the game in mGBA
+// @match        https://rnbcalc.sylmar.dev/*
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      127.0.0.1
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+// Using a different copy of the calculator? Add another @match line above.
+
+(function () {
+	"use strict";
+
+	const PORT = 8765; // must match PORT in rnb-autosync.lua
+	const POLL_MS = 1500;
+	const FILL_TEAM_ROW = true; // put current party in the calculator's Team row
+	const SET_NAME = "Custom Set"; // same name the calculator's own Import uses
+	const STORE = "rbAutoSync";
+
+	const page = unsafeWindow;
+	const zone = (id) => document.getElementById(id);
+
+	// What we imported last time, keyed by "Species (Set name)".
+	let owned = {};
+	try {
+		owned = JSON.parse(localStorage.getItem(STORE)) || {};
+	} catch (e) { /* start fresh */ }
+
+	let rev = "";
+	let busy = false;
+
+	const badge = document.createElement("button");
+	badge.type = "button";
+	badge.title = "Click to import everything again";
+	badge.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:9999;padding:6px 10px;" +
+		"border:0;border-radius:6px;font:13px sans-serif;color:#fff;cursor:pointer";
+	document.body.appendChild(badge);
+
+	function show(text, color) {
+		badge.textContent = text;
+		badge.style.background = color;
+	}
+	const waiting = () => show("mGBA sync: waiting for the game", "#666");
+
+	function parse(body) {
+		const newline = body.indexOf("\n");
+		const head = body.slice(0, newline).split(" ");
+		if (head[0] !== "RBSYNC") return null;
+		const mons = body.slice(newline + 1).split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean)
+			.map((text, i) => {
+				let species = text.split("\n")[0].split(" @ ")[0].trim();
+				// The calculator renames a few forms on import (its spelling, not ours).
+				if (page.checkExeptions) species = page.checkExeptions(species);
+				const ivs = (text.match(/^IVs:.*$/m) || [""])[0];
+				return { species, text, ivs, party: i < Number(head[2]) };
+			});
+		return { rev: head[1], mons };
+	}
+
+	// Two of the same species need different set names, or one overwrites the other.
+	// IVs never change, so they keep each one on the name it had before.
+	function nameSets(mons) {
+		const taken = new Set();
+		const idOf = (mon) => `${mon.species} (${mon.set})`;
+		for (const mon of mons) {
+			const match = Object.values(owned).find((o) =>
+				o.species === mon.species && o.ivs === mon.ivs && !taken.has(idOf(o)));
+			if (match) {
+				mon.set = match.set;
+				taken.add(idOf(mon));
+			}
+		}
+		for (const mon of mons) {
+			for (let n = 1; !mon.set; n++) {
+				const set = n === 1 ? SET_NAME : `${SET_NAME} ${n}`;
+				if (!taken.has(`${mon.species} (${set})`)) mon.set = set;
+			}
+			taken.add(idOf(mon));
+		}
+		return new Map(mons.map((mon) => [idOf(mon), mon]));
+	}
+
+	const readSets = () => JSON.parse(localStorage.getItem("customsets") || "{}");
+
+	function removeSets(list) {
+		if (!list.length) return;
+		const sets = readSets();
+		for (const { species, set } of list) {
+			const names = species === "Aegislash-Blade" ? [species, "Aegislash-Shield"] : [species];
+			for (const name of names) {
+				if (sets[name]) {
+					delete sets[name][set];
+					if (!Object.keys(sets[name]).length) delete sets[name];
+				}
+				for (const key of Object.keys(page)) {
+					if (key.startsWith("SETDEX_") && page[key] && page[key][name]) delete page[key][name][set];
+				}
+				const icon = zone(name + set);
+				if (icon) icon.remove();
+			}
+		}
+		localStorage.setItem("customsets", JSON.stringify(sets));
+	}
+
+	function arrangeTeam(next) {
+		const team = zone("team-poke-list");
+		const box = zone("box-poke-list");
+		if (!FILL_TEAM_ROW || !team || !box) return;
+		for (const mon of next.values()) {
+			const icon = zone(mon.species + mon.set);
+			if (!icon) continue;
+			if (mon.party) team.appendChild(icon);
+			else if (icon.parentNode === team) box.appendChild(icon);
+		}
+	}
+
+	function apply(mons, force) {
+		const next = nameSets(mons);
+		const sets = readSets();
+		const unknown = [];
+		const changed = new Set();
+
+		removeSets(Object.keys(owned).filter((id) => !next.has(id)).map((id) => owned[id]));
+
+		// The calculator pops up an alert for a Pokemon it doesn't know. Count those instead.
+		const realAlert = page.alert;
+		let failed = false;
+		page.alert = () => { failed = true; };
+		try {
+			for (const [id, mon] of next) {
+				const before = owned[id];
+				const present = Boolean(sets[mon.species] && sets[mon.species][mon.set]);
+				// You trashed this one in the calculator, so leave it out.
+				if (!force && before && !before.unknown && !present) continue;
+				if (!force && before && before.text === mon.text && present) continue;
+				failed = false;
+				// The importer reads up to 9 lines ahead, so pad to keep it inside this Pokemon.
+				page.addSets(mon.text + "\n".repeat(12), mon.set);
+				if (failed) {
+					mon.unknown = true;
+					unknown.push(mon.species);
+				} else {
+					changed.add(id);
+				}
+			}
+		} finally {
+			page.alert = realAlert;
+		}
+
+		arrangeTeam(next);
+		owned = Object.fromEntries(next);
+		localStorage.setItem(STORE, JSON.stringify(owned));
+
+		// Reload the Pokemon on screen, but only if it's one that just changed.
+		if (page.jQuery) {
+			const player = page.jQuery(".player").first();
+			if (player.length && changed.has(player.val())) page.jQuery(".player").change();
+		}
+
+		const problem = unknown.length ? `, not in calc: ${unknown.join(", ")}` : "";
+		show(`mGBA sync: ${mons.length - unknown.length} Pokémon${problem}`, unknown.length ? "#96600a" : "#1b7a3d");
+		badge.dataset.ok = badge.textContent;
+		badge.dataset.color = badge.style.background;
+	}
+
+	function poll(force) {
+		if (busy) return;
+		busy = true;
+		const finish = (fn) => () => { busy = false; fn(); };
+		GM_xmlhttpRequest({
+			method: "GET",
+			url: `http://127.0.0.1:${PORT}/team?rev=${force ? "" : rev}`,
+			timeout: 4000,
+			onload: (res) => {
+				busy = false;
+				if (res.status === 204) {
+					show(badge.dataset.ok, badge.dataset.color);
+					return;
+				}
+				const data = res.status === 200 ? parse(res.responseText) : null;
+				// No Pokemon means the title screen, not that you released everything.
+				if (!data || !data.mons.length) {
+					waiting();
+					return;
+				}
+				try {
+					apply(data.mons, force);
+					rev = data.rev;
+				} catch (e) {
+					console.error("[mGBA sync]", e);
+					show("mGBA sync: import failed, see browser console", "#a02020");
+				}
+			},
+			onerror: finish(waiting),
+			ontimeout: finish(waiting),
+			onabort: finish(waiting),
+		});
+	}
+
+	if (typeof page.addSets !== "function") {
+		show("mGBA sync: this page has no importer", "#a02020");
+		return;
+	}
+	waiting();
+	badge.addEventListener("click", () => poll(true));
+	document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(false); });
+	setInterval(() => poll(false), POLL_MS);
+	poll(false);
+})();
