@@ -4,7 +4,7 @@
 -- userscript on http://127.0.0.1:38765. It only reads the game, and only
 -- programs on this computer can connect to it.
 --
--- This is the only script needed
+-- This is the only script needed to load
 -- (Tools > Scripting > File > Load script).
 --
 -- License: MIT (see LICENSE). The name tables in the Data section come from the Run & Bun calculator (SylmarDev/syl-rnb-calc).
@@ -712,7 +712,7 @@ local CURVES = {
 
 -- Exporter --------------------------------------------------------------------
 
-local PARTY_COUNT, PARTY, STORAGE = 0x2023A95, 0x2023A98, 0x2028848
+local PARTY, STORAGE = 0x2023A98, 0x2028848
 local PC_SLOTS = 120 -- Boxes 1 to 4
 
 -- Order of the four data blocks, chosen by personality % 24.
@@ -824,17 +824,78 @@ local function readMon(address, inParty)
 	return table.concat(lines, "\n") .. "\n\n"
 end
 
+-- A Pokemon you're holding in the PC ("Move Pokemon") is in neither the party
+-- nor a box. The game keeps it in temporary memory until you put it down.
+local EWRAM, EWRAM_SIZE = 0x2000000, 0x40000
+local heapStart = nil
+local seen = {} -- last export: personality + trainer ID -> was it in the party?
+
+-- The first block of the game's temporary memory is the one whose
+-- "previous block" pointer points at itself.
+local function findHeap()
+	local ram = emu:readRange(EWRAM, EWRAM_SIZE)
+	local at = ram:find("\xA3\xA3", 1, true)
+	while at do
+		local start = EWRAM + at - 3 -- the marker sits 2 bytes into the block
+		if start % 4 == 0 and start >= EWRAM and emu:read32(start + 8) == start then
+			return start
+		end
+		at = ram:find("\xA3\xA3", at + 1, true)
+	end
+end
+
+-- Only memory that's in use is searched, so old copies left behind after you
+-- close the PC are ignored.
+local function findHeld(id, inParty)
+	if not heapStart or emu:read16(heapStart + 2) ~= 0xA3A3 then
+		heapStart = findHeap()
+	end
+	local block = heapStart
+	while block and emu:read16(block + 2) == 0xA3A3 do
+		local size = emu:read32(block + 4)
+		if emu:read16(block) & 1 == 1 and size > 0 and size < EWRAM_SIZE then
+			local data = emu:readRange(block + 16, size)
+			local at = data:find(id, 1, true)
+			while at do
+				local text = at % 4 == 1 and readMon(block + 15 + at, inParty)
+				if text then return text end
+				at = data:find(id, at + 1, true)
+			end
+		end
+		local following = emu:read32(block + 12)
+		block = following > block and following or nil
+	end
+end
+
 -- Returns the whole team as text, party first, and how many are in the party.
 local function readTeam()
-	local mons = {}
-	for i = 0, math.min(emu:read8(PARTY_COUNT), 6) - 1 do
-		mons[#mons + 1] = readMon(PARTY + i * 100, true)
+	local party, boxed, found = {}, {}, {}
+	local function add(list, address, inParty)
+		local text = readMon(address, inParty)
+		if text then
+			list[#list + 1] = text
+			found[emu:readRange(address, 8)] = inParty
+		end
 	end
-	local party = #mons
+	-- All six slots: the game's party count is out of date while the PC is open.
+	for i = 0, 5 do
+		add(party, PARTY + i * 100, true)
+	end
 	for i = 0, PC_SLOTS - 1 do
-		mons[#mons + 1] = readMon(STORAGE + 4 + i * 80, false)
+		add(boxed, STORAGE + 4 + i * 80, false)
 	end
-	return table.concat(mons), party
+	for id, inParty in pairs(seen) do
+		if found[id] == nil then
+			local text = findHeld(id, inParty)
+			if text then
+				local list = inParty and party or boxed
+				list[#list + 1] = text
+				found[id] = inParty
+			end
+		end
+	end
+	seen = found
+	return table.concat(party) .. table.concat(boxed), #party
 end
 
 -- Auto-sync -------------------------------------------------------------------
